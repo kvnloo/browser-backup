@@ -501,9 +501,10 @@ fn evalRange(text: []const u8, viewport: Viewport) ?bool {
 }
 
 fn viewportSize(name: []const u8, viewport: Viewport) ?f64 {
+    const sized = featureViewport(name, viewport);
     return switch (features.get(name) orelse return null) {
-        .width => @floatFromInt(viewport.width),
-        .height => @floatFromInt(viewport.height),
+        .width => @floatFromInt(sized.width),
+        .height => @floatFromInt(sized.height),
         else => null,
     };
 }
@@ -521,10 +522,8 @@ const Feature = enum {
     prefers_contrast,
 };
 
-// The deprecated `device-*` features map onto their viewport counterparts.
-// `device-width` is the width of the output device; we have no separate
-// screen geometry, and `window.screen.width` already reports the viewport
-// (see webapi/Screen.zig), so both stay consistent.
+// The deprecated `device-*` features share their viewport counterparts' entry,
+// and read the screen instead (see featureViewport).
 const features = std.StaticStringMapWithEql(Feature, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{ "width", .width },
     .{ "device-width", .width },
@@ -544,11 +543,24 @@ const features = std.StaticStringMapWithEql(Feature, std.static_string_map.eqlAs
     .{ "prefers-contrast", .prefers_contrast },
 });
 
+// The viewport to size `name` by: for a `device-*` feature it's the screen, as
+// window.screen reports it (see webapi/Screen.zig). An iframe's viewport isn't.
+fn featureViewport(name: []const u8, viewport: Viewport) Viewport {
+    if (std.ascii.findIgnoreCase(name, "device-") == null) {
+        return viewport;
+    }
+    var screen = viewport;
+    screen.width = viewport.screen_width orelse viewport.width;
+    screen.height = viewport.screen_height orelse viewport.height;
+    return screen;
+}
+
 // User preferences report the values of a browser whose user has set none,
 // as Chrome does by default.
 fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) ?bool {
-    const width: f64 = @floatFromInt(viewport.width);
-    const height: f64 = @floatFromInt(viewport.height);
+    const sized = featureViewport(name, viewport);
+    const width: f64 = @floatFromInt(sized.width);
+    const height: f64 = @floatFromInt(sized.height);
     return switch (features.get(name) orelse return null) {
         .width => width == (parseLengthPx(value, viewport) orelse return null),
         .min_width => width >= (parseLengthPx(value, viewport) orelse return null),
@@ -578,8 +590,8 @@ fn keyword(value: []const u8, keywords: []const []const u8) ?bool {
 
 fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     return switch (features.get(name) orelse return false) {
-        .width => viewport.width > 0,
-        .height => viewport.height > 0,
+        .width => featureViewport(name, viewport).width > 0,
+        .height => featureViewport(name, viewport).height > 0,
         .orientation, .prefers_color_scheme => true,
         // `no-preference` is the false value of these features in a boolean
         // context (Media Queries 5 §12).
